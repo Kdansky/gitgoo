@@ -87,7 +87,7 @@ Nothing blocks a frame. Git calls and highlighting run on worker threads and sen
 ## Diff view
 
 - Diff the two full files into rows: left line, right line, or one side empty. Modified rows carry word ranges.
-- One `show_rows` over the rows, each painted into two clipped halves. The sides can't drift: they're one widget. One horizontal offset scrolls both.
+- One `show_rows` over the rows, each painted into two clipped halves. The sides can't drift: they're one widget. One horizontal offset scrolls both: the scroll area's, moved by its bar, a sideways wheel or shift+wheel. Each row is as wide as the widest line, so the area scrolls that far, but is painted where it shows: the gutters stay, the text moves.
 - No wrapping: `show_rows` needs uniform row height. Wrapping would need precomputed heights.
 - Highlight each full file, not the diff: a line inside a multi-line comment is a comment only because of the lines above it.
 - Bundled monospace font, line numbers per side, dimmed filler rows, word-level colour, an overview strip of all changes (click to jump), next/previous change keys, whitespace toggle, light/dark from the OS.

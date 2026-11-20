@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::mpsc::Receiver;
 
-use eframe::egui::{self, Align2, Color32, Painter, Rect, Sense, Stroke, StrokeKind, TextFormat, TextStyle, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Painter, Rect, Sense, Stroke, StrokeKind, TextFormat, TextStyle, Vec2, pos2, vec2};
 use egui::text::LayoutJob;
 
 use crate::diff::{self, Diff, Item, Kind, Mode};
@@ -54,14 +54,12 @@ pub struct View {
     /// Each file's diff; None until it arrives through `rx`, top file first.
     bodies: Vec<Option<Body>>,
     rx: Receiver<(usize, Body)>,
-    /// Horizontal scroll, shared by both sides and every file.
-    x: f32,
     /// The rows drawn, and the mode they were picked for; None when they need picking again.
     lines: Vec<Line>,
     mode: Option<Mode>,
-    /// The line at the top of the view, and the vertical scroll that put it there.
+    /// The line at the top of the view, and the scroll that put it there. One horizontal offset serves both sides and every file.
     first: usize,
-    offset: f32,
+    offset: Vec2,
     /// A file to bring to the top, asked for in C.
     jump: Option<usize>,
 }
@@ -69,7 +67,7 @@ pub struct View {
 impl View {
     pub fn new(pair: (String, String), files: Vec<Change>, rx: Receiver<(usize, Body)>) -> Self {
         let bodies = files.iter().map(|_| None).collect();
-        Self { pair, files, bodies, rx, x: 0.0, lines: Vec::new(), mode: None, first: 0, offset: 0.0, jump: None }
+        Self { pair, files, bodies, rx, lines: Vec::new(), mode: None, first: 0, offset: Vec2::ZERO, jump: None }
     }
 
     /// The file at the top of the view.
@@ -90,6 +88,12 @@ impl View {
     #[cfg(test)]
     pub fn loaded(&self) -> (usize, usize) {
         (self.files.len(), self.bodies.iter().flatten().count())
+    }
+
+    /// How far the text is scrolled sideways.
+    #[cfg(test)]
+    pub fn scrolled(&self) -> f32 {
+        self.offset.x
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode) {
@@ -135,17 +139,11 @@ impl View {
         let ink = if v.dark_mode { Color32::from_gray(215) } else { Color32::from_gray(25) };
         let filler = Color32::from_black_alpha(if v.dark_mode { 60 } else { 14 });
         let inline = mode == Mode::Inline;
-
-        // Wheel x, or shift+wheel, scrolls both sides; the vertical scroll area leaves that axis alone.
         let text_w = if inline { ui.available_width() - 2.0 * gutter } else { ui.available_width() / 2.0 - gutter };
         let width = loaded().map(|d| d.width).max().unwrap_or(0);
         let max_x = (width as f32 * char_w - text_w + 2.0 * char_w).max(0.0);
-        if ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
-            self.x -= ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.x));
-        }
-        self.x = self.x.clamp(0.0, max_x);
 
-        let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+        let mut area = egui::ScrollArea::both().auto_shrink(false);
         if self.mode != Some(mode) {
             let top = self.lines.get(self.first).map_or((0, 0), |l| l.at());
             let many = self.files.len() > 1;
@@ -160,9 +158,10 @@ impl View {
                     _ => self.lines.push(Line::Note(f)),
                 }
             }
-            // After a mode change, or a file arriving above, the reader stays on the line they were reading.
+            // After a mode change, or a file arriving above, the reader stays on the line they were reading. A new view
+            // starts at the top left, wherever the last one was.
             let at = self.lines.iter().position(|l| l.at() >= top).unwrap_or(0);
-            area = area.vertical_scroll_offset(self.offset + (at as f32 - self.first as f32) * row_h);
+            area = area.scroll_offset(vec2(self.offset.x, self.offset.y + (at as f32 - self.first as f32) * row_h));
             self.first = at;
             self.mode = Some(mode);
         }
@@ -176,7 +175,6 @@ impl View {
         let pad = last.map_or(0, |i| (i + (ui.available_height() / row_h).ceil() as usize).saturating_sub(n));
 
         // One line of a file in `cell`: its numbers in their gutters, then the text with the changed words marked.
-        let x = self.x;
         let line = |ui: &egui::Ui, cell: Rect, nums: &[Option<usize>], s: &str, words: &[Range<usize>], color: Option<Color32>| {
             let p = ui.painter_at(cell);
             if let Some(c) = color {
@@ -198,6 +196,8 @@ impl View {
             }
             job.append(&s[at..], 0.0, format(Color32::TRANSPARENT));
             let text = Rect::from_min_max(cell.min + vec2(nums.len() as f32 * gutter, 0.0), cell.max);
+            // How far the scroll area has moved the rows left.
+            let x = ui.clip_rect().left() - ui.max_rect().left();
             ui.painter_at(text).galley(text.min + vec2(-x, 1.0), p.layout_job(job), ink);
         };
 
@@ -207,8 +207,12 @@ impl View {
         // when the lines just grew.
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let out = area.show_rows(ui, row_h, n + pad, |ui, range| {
+            let shown = ui.clip_rect().x_range();
             for &l in &self.lines[range.start.min(n)..range.end.min(n)] {
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+                // A row runs as wide as the widest line, for the area to scroll that far, but is painted where it shows: the
+                // gutters stay put, and only the text moves.
+                let (row, _) = ui.allocate_exact_size(vec2(shown.span() + max_x, row_h), Sense::hover());
+                let rect = Rect::from_x_y_ranges(shown, row.y_range());
                 match l {
                     Line::Space(_) => {}
                     Line::Head(f) => {
@@ -278,9 +282,9 @@ impl View {
                 }
             }
         });
-        self.offset = out.state.clamped_offset().y;
+        self.offset = out.state.clamped_offset();
         // Rounded, not floored as `show_rows` does: a jump's offset can land a hair short of its line.
-        self.first = ((self.offset / row_h).round() as usize).min(n - 1);
+        self.first = ((self.offset.y / row_h).round() as usize).min(n - 1);
     }
 }
 

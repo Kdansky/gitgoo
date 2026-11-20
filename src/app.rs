@@ -687,6 +687,46 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_file_scrolls_sideways_by_wheel_and_by_its_bar() {
+        let dir = git::tests::repo("ui-wide", &[]);
+        let long = (0..60).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
+        for (first, subject) in [("short", "one"), ("short, changed", "two")] {
+            std::fs::write(dir.join("wide.txt"), format!("{first}\n\t\t\t\t{long}\n")).unwrap();
+            git::tests::run(&dir, &["add", "wide.txt"]);
+            git::tests::run(&dir, &["commit", "-q", "-m", subject]);
+        }
+        let mut h = Harness::builder().with_size([1600.0, 500.0]).build_eframe(|cc| App::new(cc, Some(dir.clone())));
+        let x = |h: &Harness<App>| h.state().repo.as_ref().unwrap().view.as_ref().map_or(0.0, |v| v.scrolled());
+        wait(&mut h, |h| h.query_all_by_label("two").count() == 2);
+        h.get_all_by_label("one").next().unwrap().click();
+        h.get_all_by_label("two").nth(1).unwrap().click();
+        wait(&mut h, |h| loaded(h, 1));
+        h.step();
+        assert_eq!(x(&h), 0.0);
+        // The bar runs along the view's bottom edge, its handle at the left.
+        h.drag_at(egui::pos2(950.0, 492.0));
+        h.step();
+        h.hover_at(egui::pos2(1590.0, 492.0));
+        h.step();
+        h.drop_at(egui::pos2(1590.0, 492.0));
+        h.step();
+        let end = x(&h);
+        assert!(end > 1000.0, "dragged only to {end}");
+        shot(&mut h, "wide");
+        h.hover_at(egui::pos2(1300.0, 250.0));
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 100.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        h.event_modifiers(wheel, egui::Modifiers::SHIFT);
+        wait(&mut h, |h| x(h) < end);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn picking_a_branch_switches_the_column_and_keeps_a_commit_it_contains() {
         let dir = crate::graph::tests::branchy("ui-picker");
         let mut h = Harness::builder().with_size([1600.0, 700.0]).build_eframe(|cc| App::new(cc, Some(dir.clone())));
