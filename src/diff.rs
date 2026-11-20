@@ -27,7 +27,7 @@ pub struct Diff {
     pub old: Vec<String>,
     pub new: Vec<String>,
     pub rows: Vec<Row>,
-    /// The longest line in chars, a tab counting four as egui draws it, which bounds horizontal scrolling.
+    /// The longest line in chars, which bounds horizontal scrolling.
     pub width: usize,
 }
 
@@ -145,7 +145,7 @@ pub fn diff(old: &str, new: &str) -> Diff {
             }
         }
     }
-    let width = old.iter().chain(&new).map(|l| l.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()).max().unwrap_or(0);
+    let width = old.iter().chain(&new).map(|l| l.chars().count()).max().unwrap_or(0);
     Diff { old, new, rows, width }
 }
 
