@@ -12,7 +12,7 @@ Five columns:
 |---|---|---|---|---|
 | history, left | history, right | changed files | files at A | files at B |
 
-- **A, B**: a branch's commits, newest first. The branch name heads the column; clicking it opens the branch picker. Hovering a commit shows its whole message, author and date.
+- **A, B**: a branch's commits, newest first. The branch name heads the column; clicking it opens the branch picker. Hovering a commit shows its whole message, author and date. On the checked-out branch, "Uncommitted changes" tops the list: the files on disk, staged or not, and new files git doesn't track yet. While a side shows it, the disk is read again whenever the window regains focus.
 - **C**: files that differ between the commits picked in A and B, with status and +/− line counts. Clicking one brings it to the top of D and E. The file at the top is the one marked, so the mark follows the reader.
 - **D, E**: every file that differs, one after another, as in GitLab's compare view: side by side, aligned, scrolling together. Each file starts with a header row naming it, with its line counts. The old file is always A's commit, on the left; the new one B's. Above the columns, each side names the file at the top and its commit.
 
@@ -24,7 +24,7 @@ A toolbar spans the window above the columns: "Open recent" leftmost, then a pai
 
 The mode holds across files. Switching keeps the reader's place.
 
-All files reads and diffs every file that differs; for a diff too large for that, "One file" shows only the file picked in C, and clicking another file replaces it. Switching between the two keeps the file the reader was on. Each repository opens showing all files, whatever was picked last.
+All files reads and diffs every file that differs; for a diff too large for that, "One file" shows only the file picked in C, and clicking another file replaces it. Switching between the two keeps the reader's place. Each repository opens showing all files, whatever was picked last.
 
 The branch picker is a modal map. The trunk (whatever origin's HEAD names, else main or master) runs along the top; every other branch gets a row below, most recently changed first. Time runs left to right, events spaced evenly rather than by date. A branch's line drops from where it left the trunk and runs to its tip; a merged one, dimmed, curves back up where it was merged, even if it got there inside another branch. A branch that only points at a trunk commit is a dashed drop. No commit dots: only names, and hovering one shows its last commit's date, its commit count, and when it left and rejoined the trunk. Typing filters; Enter picks the top match. Remote branches show unless a local branch has the name; several remotes carrying one branch at one commit show once, origin preferred.
 
@@ -39,6 +39,8 @@ gitgoo remembers the last 20 repositories opened, newest first. The start screen
 ## Diff semantics
 
 `git diff X Y`, X picked in A, Y in B: the complete difference between the two snapshots, whatever lies between them. Not the merge-base diff (`X...Y`). Comparing two branch heads therefore shows both sides' work; that's intended.
+
+Against "Uncommitted changes", `git diff X`: X against the files on disk, whatever the index holds. Files git doesn't track yet show as new, ignored ones not at all.
 
 Only UTF-8 text is shown. A binary or non-UTF-8 file gets one inline line: "binary file not supported". Git's binary test: a NUL in the first 8000 bytes.
 
@@ -60,8 +62,8 @@ Git is the `git` binary, not git2 or gitoxide: it honours the user's config and 
 |---|---|
 | branch picker | `git for-each-ref --sort=-committerdate`; `git name-rev` finds the trunk commit that merged each merged branch, whatever route it took; `git merge-base` where each left |
 | A, B | `git log`, paged as the list scrolls |
-| C | `git diff --raw --no-abbrev --numstat -z -M X Y` |
-| D, E | one `git cat-file --batch` per view, fed the blob ids C's raw diff names |
+| C | `git diff --raw --no-abbrev --numstat -z -M X Y`; against the disk, `git diff … X` (`-R` with the disk in A), and `git ls-files --others --exclude-standard -z` for files not yet tracked |
+| D, E | one `git cat-file --batch` per view, fed the blob ids C's raw diff names; the disk's side read from the files |
 
 `-z` everywhere, so git never quotes unusual paths.
 
@@ -93,7 +95,7 @@ Nothing blocks a frame. Git calls and highlighting run on worker threads and sen
 - Bundled monospace font, line numbers per side, dimmed filler rows, word-level colour, an overview strip of all changes (click to jump), next/previous change keys, whitespace toggle, light/dark from the OS.
 - What each mode draws is a list of items picked from the rows (`diff::items`): a row, one side of a row, or a gap. The view paints whichever list it's given.
 - Several files make one list: per file a blank row, a header row, then its items, all one height, so one `show_rows` covers them. A file still loading, binary or empty is one note row. A lone file gets no header.
-- A file arriving above the reader, or a mode change, keeps the line at the top where it is. A short last file gets blank room below it, so a jump can still bring it to the top.
+- A file arriving above the reader, or a mode change, keeps the line at the top where it is. A new view of the same commits, after the disk is read again or a switch between all files and one, opens where the last one was, showing its diffs until the new ones arrive. A short last file gets blank room below it, so a jump can still bring it to the top.
 
 ## Milestones
 
@@ -104,7 +106,7 @@ Nothing blocks a frame. Git calls and highlighting run on worker threads and sen
 5. Syntax and word-level highlighting.
 6. Overview strip, keyboard navigation, branches and mode remembered per repo.
 
-Later: uncommitted and staged changes as entries atop each list; marking files reviewed; per-line origin across the range ("changed in commit abc123"); expanding a left-out stretch in place.
+Later: marking files reviewed; per-line origin across the range ("changed in commit abc123"); expanding a left-out stretch in place.
 
 ## Platforms
 

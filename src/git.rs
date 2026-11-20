@@ -1,10 +1,14 @@
 //! Runs the git binary and parses its output. Knows nothing of the UI.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Stands for the working tree wherever a commit or blob id goes: the files on disk, staged or not.
+pub const DISK: &str = "disk";
 
 pub struct Commit {
     pub id: String,
@@ -43,8 +47,11 @@ fn raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// Whether `commit` is in `rev`'s history.
+/// Whether `commit` is in `rev`'s history. The working tree tops the checked-out branch's.
 pub fn contains(repo: &Path, rev: &str, commit: &str) -> bool {
+    if commit == DISK {
+        return head(repo) == rev;
+    }
     raw(repo, &["merge-base", "--is-ancestor", commit, rev]).is_ok()
 }
 
@@ -128,29 +135,44 @@ pub struct Change {
     pub old: Option<String>,
     /// Lines added and removed; None for binary files.
     pub lines: Option<(usize, usize)>,
-    /// The blob ids at the older and newer commit; None where the file doesn't exist.
+    /// The blob ids at the older and newer commit, or `DISK`; None where the file doesn't exist.
     pub blobs: [Option<String>; 2],
 }
 
-/// Every file that differs between `a` and `b`, in git's path order.
+/// Every file that differs between `a` and `b`, either of which may be `DISK`, in git's path order.
 pub fn changes(repo: &Path, a: &str, b: &str) -> Result<Vec<Change>> {
-    let out = git(repo, &["diff", "--no-ext-diff", "--no-color", "--raw", "--no-abbrev", "--numstat", "-z", "-M", a, b, "--"])?;
+    // git compares a commit to the working tree only that way round; -R turns it.
+    let revs = match (a, b) {
+        (DISK, DISK) => return Ok(Vec::new()),
+        (DISK, b) => vec!["-R", b],
+        (a, DISK) => vec![a],
+        (a, b) => vec![a, b],
+    };
+    let disk = [a == DISK, b == DISK];
+    let mut args = vec!["diff", "--no-ext-diff", "--no-color", "--raw", "--no-abbrev", "--numstat", "-z", "-M"];
+    args.extend(revs);
+    args.push("--");
+    let out = git(repo, &args)?;
     // Raw records come first, then numstat records for the same files in the same order.
     let (mut list, mut counts) = (Vec::new(), Vec::new());
     let mut t = out.split('\0');
     while let Some(rec) = t.next() {
         if let Some(raw) = rec.strip_prefix(':') {
             // ":100644 100644 de98044… a7bc997… R086", then one path, or two for a rename or copy. A side without the file
-            // has an id of zeros.
+            // has mode 000000. git hashes no working tree file it needn't, so that side is read from disk.
             let f: Vec<&str> = raw.split(' ').collect();
             let status = f.last().and_then(|s| s.chars().next()).unwrap_or('M');
-            let id = |i: usize| f.get(i).filter(|s| !s.bytes().all(|b| b == b'0')).map(|s| s.to_string());
+            let id = |side: usize| match f.get(side) {
+                Some(&"000000") | None => None,
+                _ if disk[side] => Some(DISK.to_owned()),
+                _ => f.get(2 + side).map(|s| s.to_string()),
+            };
             let first = t.next().unwrap_or_default().to_owned();
             let (path, old) = match status {
                 'R' | 'C' => (t.next().unwrap_or_default().to_owned(), Some(first)),
                 _ => (first, None),
             };
-            list.push(Change { status, path, old, lines: None, blobs: [id(2), id(3)] });
+            list.push(Change { status, path, old, lines: None, blobs: [id(0), id(1)] });
         } else if !rec.is_empty() {
             // "2\t1\tpath"; binary files count "-\t-"; a rename has an empty path, then old and new as their own records.
             let mut f = rec.splitn(3, '\t');
@@ -163,6 +185,24 @@ pub fn changes(repo: &Path, a: &str, b: &str) -> Result<Vec<Change>> {
     }
     for (c, n) in list.iter_mut().zip(counts) {
         c.lines = n;
+    }
+    // Files git doesn't track yet are on disk too, new on the disk's side. One untracked since the commit stays deleted, as
+    // the next commit would have it.
+    if let Some(side) = disk.iter().position(|&d| d) {
+        let known: HashSet<String> = list.iter().map(|c| c.path.clone()).collect();
+        for path in git(repo, &["ls-files", "--others", "--exclude-standard", "-z"])?.split('\0') {
+            if path.is_empty() || known.contains(path) {
+                continue;
+            }
+            // Counted as numstat would: a last line needn't end in a newline; binary is a NUL in the first 8000 bytes.
+            let data = std::fs::read(repo.join(path)).unwrap_or_default();
+            let n = data.iter().filter(|&&b| b == b'\n').count() + usize::from(!data.is_empty() && !data.ends_with(b"\n"));
+            let lines = (!data[..data.len().min(8000)].contains(&0)).then_some(if side == 0 { (0, n) } else { (n, 0) });
+            let mut blobs = [None, None];
+            blobs[side] = Some(DISK.to_owned());
+            list.push(Change { status: if side == 0 { 'D' } else { 'A' }, path: path.to_owned(), old: None, lines, blobs });
+        }
+        list.sort_by(|x, y| x.path.cmp(&y.path));
     }
     Ok(list)
 }
@@ -236,6 +276,48 @@ pub(crate) mod tests {
         assert!(cat.blob(&"0".repeat(40)).is_err());
         assert_eq!(cat.blob(&list[1].blobs[1].clone().unwrap()).unwrap(), b"x\0z", "answers go on after a failed question");
         assert!(changes(&dir, "HEAD", "HEAD").unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn changes_against_the_disk_cover_staged_unstaged_and_untracked_files() {
+        let dir = repo("disk", &[]);
+        let write = |path: &str, data: &str| std::fs::write(dir.join(path), data).unwrap();
+        for f in ["edited.txt", "staged.txt", "gone.txt", "same.txt"] {
+            write(f, "a\nb\n");
+        }
+        write(".gitignore", "*.log\n");
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["commit", "-q", "-m", "one"]);
+        write("edited.txt", "a\nB\n");
+        write("staged.txt", "a\nb\nc\n");
+        run(&dir, &["add", "staged.txt"]);
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        write("new.txt", "x\ny");
+        write("debug.log", "ignored\n");
+        let list = changes(&dir, "HEAD", DISK).unwrap();
+        let got: Vec<_> = list.iter().map(|c| (c.status, c.path.as_str(), c.lines)).collect();
+        assert_eq!(
+            got,
+            [
+                ('M', "edited.txt", Some((1, 1))),
+                ('D', "gone.txt", Some((0, 2))),
+                ('A', "new.txt", Some((2, 0))),
+                ('M', "staged.txt", Some((1, 0)))
+            ]
+        );
+        let disk: Vec<_> = list.iter().map(|c| c.blobs[1].as_deref() == Some(DISK)).collect();
+        assert_eq!(disk, [true, false, true, true], "the disk's side is read from disk, except where the file is gone");
+        assert!(list.iter().all(|c| c.blobs[0].as_deref().is_some_and(|id| id.len() == 40) || c.status == 'A'));
+        let back: Vec<_> = changes(&dir, DISK, "HEAD").unwrap().iter().map(|c| (c.status, c.path.clone(), c.lines)).collect();
+        assert_eq!(
+            back[..3],
+            [('M', "edited.txt".into(), Some((1, 1))), ('A', "gone.txt".into(), Some((2, 0))), ('D', "new.txt".into(), Some((0, 2)))]
+        );
+        assert!(changes(&dir, DISK, DISK).unwrap().is_empty());
+        assert!(contains(&dir, "main", DISK));
+        run(&dir, &["branch", "other"]);
+        assert!(!contains(&dir, "other", DISK), "the disk tops only the checked-out branch");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

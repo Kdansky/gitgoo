@@ -1,6 +1,7 @@
 //! Draws columns D and E: one widget painting both sides of each row, so the sides can't drift apart. Inline, the two
 //! columns become one. It shows every file that differs, one after another, or only the one picked in C.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::mpsc::Receiver;
 
@@ -8,7 +9,7 @@ use eframe::egui::{self, Align2, Color32, Painter, Rect, Sense, Stroke, StrokeKi
 use egui::text::LayoutJob;
 
 use crate::diff::{self, Diff, Item, Kind, Mode};
-use crate::git::Change;
+use crate::git::{self, Change};
 
 const RED: Color32 = Color32::from_rgb(0xf0, 0x50, 0x50);
 const GREEN: Color32 = Color32::from_rgb(0x40, 0xc0, 0x50);
@@ -60,8 +61,8 @@ pub struct View {
     /// The line at the top of the view, and the scroll that put it there. One horizontal offset serves both sides and every file.
     first: usize,
     offset: Vec2,
-    /// A file to bring to the top, asked for in C.
-    jump: Option<usize>,
+    /// A file, and a row in it, to bring to the top: asked for in C, or where the last view of these commits was.
+    jump: Option<(usize, usize)>,
 }
 
 impl View {
@@ -75,19 +76,41 @@ impl View {
         self.files.get(self.lines.get(self.first).map_or(0, |l| l.at().0))
     }
 
+    /// The commits compared, A's then B's.
+    pub fn pair(&self) -> &(String, String) {
+        &self.pair
+    }
+
     pub fn file(&self) -> Option<&str> {
         self.top().map(|c| c.path.as_str())
     }
 
     /// Brings the file at `path` to the top, if the view holds it.
     pub fn jump(&mut self, path: &str) {
-        self.jump = self.files.iter().position(|c| c.path == path);
+        self.jump = self.files.iter().position(|c| c.path == path).map(|f| (f, 0));
+    }
+
+    /// Opens where `old`, a view of the same commits, was, showing its files as they were until they arrive again: the disk
+    /// read anew, or a switch between one file and all, keeps the reader's place.
+    pub fn follow(&mut self, old: View) {
+        let (f, row) = old.lines.get(old.first).map_or((0, 0), |l| l.at());
+        let path = old.files.get(f).map(|c| c.path.clone());
+        let mut was: HashMap<String, Body> = old.files.into_iter().zip(old.bodies).filter_map(|(c, b)| Some((c.path, b?))).collect();
+        self.bodies = self.files.iter().map(|c| was.remove(&c.path)).collect();
+        self.jump = self.files.iter().position(|c| Some(&c.path) == path.as_ref()).map(|f| (f, row));
+        self.offset.x = old.offset.x;
     }
 
     /// How many files it holds, and how many have arrived.
     #[cfg(test)]
     pub fn loaded(&self) -> (usize, usize) {
         (self.files.len(), self.bodies.iter().flatten().count())
+    }
+
+    /// The file and row at the top.
+    #[cfg(test)]
+    pub fn place(&self) -> (usize, usize) {
+        self.lines.get(self.first).map_or((0, 0), |l| l.at())
     }
 
     /// How far the text is scrolled sideways.
@@ -97,14 +120,20 @@ impl View {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode) {
-        let mut goal = self.jump.take().map(|f| (f, 0));
+        let mut goal = None;
         while let Ok((f, body)) = self.rx.try_recv() {
             // A file shown alone opens a little above its first change.
-            if let (1, Ok(d)) = (self.files.len(), &body) {
+            if let (1, Ok(d), None) = (self.files.len(), &body, &self.bodies[f]) {
                 goal = Some((0, d.rows.iter().position(|r| r.kind != Kind::Same).unwrap_or(0).saturating_sub(3)));
             }
             self.bodies[f] = Some(body);
             self.mode = None;
+        }
+        // A row deep in a file waits for the file.
+        if let Some((f, row)) = self.jump
+            && (row == 0 || self.bodies[f].is_some())
+        {
+            goal = self.jump.take();
         }
         let v = ui.visuals().clone();
         let mono = TextStyle::Monospace.resolve(ui.style());
@@ -113,12 +142,13 @@ impl View {
             ui.weak("No differences.");
             return;
         };
-        let (a, b) = (&self.pair.0[..8], &self.pair.1[..8]);
         let old = c.blobs[0].is_some().then(|| c.old.as_ref().unwrap_or(&c.path));
         let new = c.blobs[1].is_some().then_some(&c.path);
-        let titles = [(old, a), (new, b)].map(|(path, rev)| match path {
-            Some(p) => format!("{p} @ {rev}"),
-            None => format!("(not in {rev})"),
+        let titles = [(old, &self.pair.0), (new, &self.pair.1)].map(|(path, rev)| match (path, rev.as_str()) {
+            (Some(p), git::DISK) => format!("{p} on disk"),
+            (None, git::DISK) => "(not on disk)".to_owned(),
+            (Some(p), rev) => format!("{p} @ {}", &rev[..8]),
+            (None, rev) => format!("(not in {})", &rev[..8]),
         });
         ui.columns(2, |cols| {
             for ((col, title), (sign, color)) in cols.iter_mut().zip(&titles).zip([("-", RED), ("+", GREEN)]) {

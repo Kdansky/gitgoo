@@ -40,6 +40,8 @@ enum Load<T> {
 /// go nowhere.
 struct Repo {
     path: PathBuf,
+    /// The checked-out branch, as the repository opened: the working tree tops its history.
+    head: String,
     sides: [Side; 2],
     /// The commits `files` compares: A's pick, B's pick.
     pair: Option<(String, String)>,
@@ -69,6 +71,7 @@ impl Repo {
         let (tx, rx) = channel();
         Self {
             sides: [side(), side()],
+            head,
             path,
             pair: None,
             files: Load::Waiting,
@@ -88,18 +91,27 @@ impl Repo {
         if pair == self.pair {
             return;
         }
-        self.pair = pair.clone();
-        let Some((a, b)) = pair else {
-            self.files = Load::Waiting;
-            return;
-        };
-        self.files = Load::Loading;
+        self.files = if pair.is_some() { Load::Loading } else { Load::Waiting };
+        self.pair = pair;
+        self.list(ctx);
+    }
+
+    /// Asks git for the files that differ between the picked commits.
+    fn list(&self, ctx: &egui::Context) {
+        let Some((a, b)) = self.pair.clone() else { return };
         let (tx, ctx, repo) = (self.tx.clone(), ctx.clone(), self.path.clone());
         std::thread::spawn(move || {
             let files = git::changes(&repo, &a, &b);
             _ = tx.send(Msg::Files { pair: (a, b), files });
             ctx.request_repaint();
         });
+    }
+
+    /// Reads the disk again, if a side shows it. What's shown stays until the new list arrives.
+    fn refresh(&self, ctx: &egui::Context) {
+        if self.pair.as_ref().is_some_and(|(a, b)| a == git::DISK || b == git::DISK) {
+            self.list(ctx);
+        }
     }
 
     /// Rebuilds columns D and E when the picked commits or the layout changed, or, showing one file, the picked file.
@@ -119,20 +131,21 @@ impl Repo {
             return;
         };
         let files: Vec<git::Change> = list.iter().filter(|c| one.as_ref().is_none_or(|f| f == &c.path)).cloned().collect();
-        let blobs: Vec<_> = files.iter().map(|c| c.blobs.clone()).collect();
+        let changes = files.clone();
         // The view shows each file as it arrives, top first. The channel goes with the view, so the worker for a replaced
         // one stops at its next file.
         let (tx, rx) = channel();
         let (ctx, repo) = (ctx.clone(), self.path.clone());
         std::thread::spawn(move || {
             let mut cat = git::Cat::new(&repo);
-            for (i, ids) in blobs.iter().enumerate() {
-                let mut text = |id: &Option<String>| match (&mut cat, id) {
+            for (i, c) in changes.iter().enumerate() {
+                let mut text = |id: &Option<String>, path: &String| match (&mut cat, id.as_deref()) {
+                    (_, Some(git::DISK)) => std::fs::read(repo.join(path)).map(diff::text).map_err(|e| format!("{path}: {e}")),
                     (Err(e), _) => Err(e.clone()),
                     (Ok(_), None) => Ok(Some(String::new())),
                     (Ok(cat), Some(id)) => cat.blob(id).map(diff::text),
                 };
-                let body = match (text(&ids[0]), text(&ids[1])) {
+                let body = match (text(&c.blobs[0], c.old.as_ref().unwrap_or(&c.path)), text(&c.blobs[1], &c.path)) {
                     (Err(e), _) | (_, Err(e)) => Err(e),
                     (Ok(Some(o)), Ok(Some(n))) => Ok(diff::diff(&o, &n)),
                     _ => Err("binary file not supported".to_owned()),
@@ -144,9 +157,14 @@ impl Repo {
             }
         });
         let mut view = diffview::View::new(pair, files, rx);
-        // Showing all files, a new comparison or a switch from one file opens at the file the reader was on.
-        if let Some(f) = self.file.as_ref().filter(|_| one.is_none()) {
-            view.jump(f);
+        match self.view.take() {
+            Some(old) if old.pair() == view.pair() => view.follow(old),
+            // Showing all files, a new comparison opens at the file the reader was on.
+            _ => {
+                if let Some(f) = self.file.as_ref().filter(|_| one.is_none()) {
+                    view.jump(f);
+                }
+            }
         }
         self.view = Some(view);
     }
@@ -216,6 +234,8 @@ impl Repo {
                             if !list.iter().any(|c| self.file.as_ref() == Some(&c.path)) {
                                 self.file = None;
                             }
+                            // A new list needs a new view, even of the same commits: then the disk was read again.
+                            self.shown = None;
                             Load::Ready(list)
                         }
                         Err(e) => Load::Failed(e),
@@ -318,6 +338,10 @@ impl eframe::App for App {
             None => start(ui, &self.recents, self.picking, self.error.as_deref()),
             Some(repo) => {
                 repo.receive();
+                // Back from elsewhere, perhaps an editor: the files on disk may have changed.
+                if ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+                    repo.refresh(ui.ctx());
+                }
                 let mut ask = None;
                 // First, so it spans the window above every column.
                 egui::Panel::top("toolbar").show(ui, |ui| {
@@ -339,7 +363,7 @@ impl eframe::App for App {
                             branch = Some(i);
                         }
                         ui.separator();
-                        history(ui, s)
+                        history(ui, s, &repo.head)
                     });
                     if more.inner {
                         repo.load(i, ui.ctx());
@@ -442,8 +466,9 @@ fn header(ui: &mut egui::Ui, branch: &str) -> egui::Response {
     resp
 }
 
-/// Draws one history column. True when it has scrolled near the end of what's loaded and more exists.
-fn history(ui: &mut egui::Ui, side: &mut Side) -> bool {
+/// Draws one history column, topped by the working tree on the checked-out branch, `head`. True when it has scrolled near
+/// the end of what's loaded and more exists.
+fn history(ui: &mut egui::Ui, side: &mut Side, head: &str) -> bool {
     if let Some(e) = &side.error {
         ui.colored_label(ui.visuals().error_fg_color, e);
         return false;
@@ -452,16 +477,20 @@ fn history(ui: &mut egui::Ui, side: &mut Side) -> bool {
     let mono = TextStyle::Monospace.resolve(ui.style());
     let line_h = ui.text_style_height(&TextStyle::Body);
     let row_h = 2.0 * line_h + 8.0;
+    let disk = usize::from(side.branch == head);
     // Keyed by branch, so a switched column starts at the top.
     let area = egui::ScrollArea::vertical().id_salt(&side.branch).auto_shrink(false);
-    let out = area.show_rows(ui, row_h, side.commits.len(), |ui, rows| {
-        for c in &side.commits[rows.clone()] {
+    let out = area.show_rows(ui, row_h, disk + side.commits.len(), |ui, rows| {
+        for i in rows.clone() {
+            let c = i.checked_sub(disk).map(|i| &side.commits[i]);
+            let id = c.map_or(git::DISK, |c| &c.id);
+            let subject = c.map_or("Uncommitted changes", |c| &c.subject);
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
             if resp.clicked() {
-                side.picked = Some(c.id.clone());
+                side.picked = Some(id.to_owned());
             }
-            let picked = side.picked.as_deref() == Some(c.id.as_str());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, picked, &c.subject));
+            let picked = side.picked.as_deref() == Some(id);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, picked, subject));
             let v = ui.style().interact_selectable(&resp, picked);
             let painter = ui.painter_at(rect);
             if picked || resp.hovered() {
@@ -469,14 +498,23 @@ fn history(ui: &mut egui::Ui, side: &mut Side) -> bool {
             }
             let weak = if picked { v.text_color() } else { ui.visuals().weak_text_color() };
             let wrap = TextWrapping::truncate_at_width(rect.width() - 12.0);
-            let mut top = LayoutJob::simple_singleline(c.subject.clone(), body.clone(), v.text_color());
+            let mut top = LayoutJob::simple_singleline(subject.to_owned(), body.clone(), v.text_color());
             top.wrap = wrap.clone();
             let mut bottom = LayoutJob::default();
-            bottom.append(&c.id[..8], 0.0, TextFormat::simple(mono.clone(), weak));
-            bottom.append(&format!("  {} · {}", c.author, c.when), 0.0, TextFormat::simple(body.clone(), weak));
+            match c {
+                Some(c) => {
+                    bottom.append(&c.id[..8], 0.0, TextFormat::simple(mono.clone(), weak));
+                    bottom.append(&format!("  {} · {}", c.author, c.when), 0.0, TextFormat::simple(body.clone(), weak));
+                }
+                None => bottom.append("the files on disk, staged or not", 0.0, TextFormat::simple(body.clone(), weak)),
+            }
             bottom.wrap = wrap;
             painter.galley(rect.min + vec2(6.0, 4.0), painter.layout_job(top), Color32::PLACEHOLDER);
             painter.galley(rect.min + vec2(6.0, 4.0 + line_h), painter.layout_job(bottom), Color32::PLACEHOLDER);
+            let Some(c) = c else {
+                resp.on_hover_text("Files git doesn't track yet count as new. Read again whenever the window regains focus.");
+                continue;
+            };
             resp.on_hover_ui(|ui| {
                 // Messages are wrapped for a 72-column terminal; egui's default tooltip width would wrap them again.
                 ui.set_max_width(80.0 * ui.ctx().fonts_mut(|f| f.glyph_width(&mono, '0')));
@@ -723,6 +761,47 @@ mod tests {
         };
         h.event_modifiers(wheel, egui::Modifiers::SHIFT);
         wait(&mut h, |h| x(h) < end);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_disk_compares_against_a_commit_and_is_read_again_on_focus() {
+        let dir = git::tests::repo("ui-disk", &["one"]);
+        let lines: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("f.txt"), format!("0\n{lines}")).unwrap();
+        std::fs::write(dir.join("new.txt"), "not tracked yet\n").unwrap();
+        let mut h = Harness::builder().with_size([1600.0, 500.0]).build_eframe(|cc| App::new(cc, Some(dir.clone())));
+        let counts = |h: &Harness<App>| match &h.state().repo.as_ref().unwrap().files {
+            Load::Ready(list) => list.iter().map(|c| (c.path.clone(), c.lines)).collect(),
+            _ => Vec::new(),
+        };
+        wait(&mut h, |h| h.query_all_by_label("one").count() == 2);
+        h.get_all_by_label("one").next().unwrap().click();
+        h.get_all_by_label("Uncommitted changes").nth(1).unwrap().click();
+        wait(&mut h, |h| loaded(h, 2));
+        h.step();
+        assert_eq!(counts(&h), [("f.txt".to_owned(), Some((100, 0))), ("new.txt".to_owned(), Some((1, 0)))]);
+        assert!(h.query_by_label_contains("f.txt on disk").is_some());
+        shot(&mut h, "disk");
+        let place = |h: &Harness<App>| h.state().repo.as_ref().unwrap().view.as_ref().unwrap().place();
+        h.hover_at(egui::pos2(1300.0, 250.0));
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(wheel);
+        wait(&mut h, |h| place(h).1 > 10 && !h.ctx.input(|i| i.is_scrolling()));
+        let was = place(&h);
+        // Edited elsewhere, then back: the reader stays on their line.
+        std::fs::write(dir.join("f.txt"), format!("0\n{lines}one more\n")).unwrap();
+        h.event(egui::Event::WindowFocused(true));
+        wait(&mut h, |h| counts(h).first().is_some_and(|c| c.1 == Some((101, 0))));
+        wait(&mut h, |h| loaded(h, 2));
+        h.run_steps(2);
+        assert_eq!(place(&h), was);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
