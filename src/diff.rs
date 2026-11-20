@@ -27,8 +27,28 @@ pub struct Diff {
     pub old: Vec<String>,
     pub new: Vec<String>,
     pub rows: Vec<Row>,
-    /// The longest line in chars, which bounds horizontal scrolling.
-    pub width: usize,
+    /// The longest line in columns, for each of `Tabs::ALL`, which bounds horizontal scrolling.
+    pub width: [usize; 3],
+}
+
+/// How wide the view draws a tab: to the next stop of 2, 4 or 8 columns. Only the view changes, never a file.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Tabs {
+    Two,
+    Four,
+    Eight,
+}
+
+impl Tabs {
+    pub const ALL: [Tabs; 3] = [Tabs::Two, Tabs::Four, Tabs::Eight];
+
+    pub fn stop(self) -> usize {
+        match self {
+            Tabs::Two => 2,
+            Tabs::Four => 4,
+            Tabs::Eight => 8,
+        }
+    }
 }
 
 /// How the diff view lays out a diff.
@@ -122,9 +142,10 @@ pub fn text(bytes: Vec<u8>) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Diffs the lines as they are: a tab and the spaces it's drawn as still differ.
 pub fn diff(old: &str, new: &str) -> Diff {
-    let old: Vec<String> = old.lines().map(expand_tabs).collect();
-    let new: Vec<String> = new.lines().map(expand_tabs).collect();
+    let old: Vec<String> = old.lines().map(str::to_owned).collect();
+    let new: Vec<String> = new.lines().map(str::to_owned).collect();
     // Past the deadline similar settles for a coarser diff, rather than freezing on a pathological pair.
     let deadline = Instant::now() + Duration::from_secs(1);
     let row = |kind, old, new| Row { kind, old, new, words: Default::default() };
@@ -145,7 +166,7 @@ pub fn diff(old: &str, new: &str) -> Diff {
             }
         }
     }
-    let width = old.iter().chain(&new).map(|l| l.chars().count()).max().unwrap_or(0);
+    let width = Tabs::ALL.map(|t| old.iter().chain(&new).map(|l| expand(l, t, &mut 0).chars().count()).max().unwrap_or(0));
     Diff { old, new, rows, width }
 }
 
@@ -200,19 +221,17 @@ fn tokens(s: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Tabs become spaces up to the next stop of 4: the view is a monospace grid, and egui knows no tab stops.
-fn expand_tabs(line: &str) -> String {
-    if !line.contains('\t') {
-        return line.to_owned();
-    }
-    let mut out = String::with_capacity(line.len() + 8);
-    for c in line.chars() {
-        if c == '\t' {
-            let n = 4 - out.chars().count() % 4;
-            out.extend(std::iter::repeat_n(' ', n));
-        } else {
-            out.push(c);
+/// `s` with each tab widened to spaces up to the next stop: the view is a monospace grid, and egui knows no tab stops. `col`
+/// is the column `s` starts at, and is left where it ends, so a line can go in pieces.
+pub fn expand(s: &str, tabs: Tabs, col: &mut usize) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let n = if c == '\t' { tabs.stop() - *col % tabs.stop() } else { 1 };
+        match c {
+            '\t' => out.extend(std::iter::repeat_n(' ', n)),
+            c => out.push(c),
         }
+        *col += n;
     }
     out
 }
@@ -278,9 +297,16 @@ mod tests {
     }
 
     #[test]
-    fn tabs_stop_every_four_columns() {
-        assert_eq!(expand_tabs("\tx"), "    x");
-        assert_eq!(expand_tabs("ab\tx"), "ab  x");
+    fn tabs_widen_to_the_next_stop_only_when_drawn() {
+        assert_eq!(expand("\tx", Tabs::Four, &mut 0), "    x");
+        assert_eq!(expand("ab\tx", Tabs::Four, &mut 0), "ab  x");
+        assert_eq!(expand("\tx", Tabs::Two, &mut 0), "  x");
+        assert_eq!(expand("abc\tx", Tabs::Eight, &mut 0), "abc     x");
+        let mut col = 0;
+        expand("a", Tabs::Four, &mut col);
+        assert_eq!((expand("\tb", Tabs::Four, &mut col), col), ("   b".to_owned(), 5), "a line in pieces keeps its stops");
+        assert_eq!(diff("\tx\n", "x\n").width, [3, 5, 9]);
+        assert_eq!(diff("\tx\n", "    x\n").rows[0].kind, Kind::Changed, "a tab isn't the spaces it's drawn as");
         assert_eq!(diff("\ta\r\n", "\ta\n").rows[0].kind, Kind::Same);
     }
 }

@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 use eframe::egui::{self, Align2, Color32, Painter, Rect, Sense, Stroke, StrokeKind, TextFormat, TextStyle, Vec2, pos2, vec2};
 use egui::text::LayoutJob;
 
-use crate::diff::{self, Diff, Item, Kind, Mode};
+use crate::diff::{self, Diff, Item, Kind, Mode, Tabs};
 use crate::git::{self, Change};
 
 const RED: Color32 = Color32::from_rgb(0xf0, 0x50, 0x50);
@@ -119,7 +119,7 @@ impl View {
         self.offset.x
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode) {
+    pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode, tabs: Tabs) {
         let mut goal = None;
         while let Ok((f, body)) = self.rx.try_recv() {
             // A file shown alone opens a little above its first change.
@@ -170,7 +170,7 @@ impl View {
         let filler = Color32::from_black_alpha(if v.dark_mode { 60 } else { 14 });
         let inline = mode == Mode::Inline;
         let text_w = if inline { ui.available_width() - 2.0 * gutter } else { ui.available_width() / 2.0 - gutter };
-        let width = loaded().map(|d| d.width).max().unwrap_or(0);
+        let width = loaded().map(|d| d.width[tabs as usize]).max().unwrap_or(0);
         let max_x = (width as f32 * char_w - text_w + 2.0 * char_w).max(0.0);
 
         let mut area = egui::ScrollArea::both().auto_shrink(false);
@@ -217,14 +217,15 @@ impl View {
                 }
             }
             let format = |background| TextFormat { font_id: mono.clone(), color: ink, background, ..Default::default() };
-            let mut job = LayoutJob::default();
+            let (mut job, mut col) = (LayoutJob::default(), 0);
+            let mut put = |piece: &str, background| job.append(&diff::expand(piece, tabs, &mut col), 0.0, format(background));
             let mut at = 0;
             for w in words {
-                job.append(&s[at..w.start], 0.0, format(Color32::TRANSPARENT));
-                job.append(&s[w.clone()], 0.0, format(tint(color.unwrap_or(ink), 90)));
+                put(&s[at..w.start], Color32::TRANSPARENT);
+                put(&s[w.clone()], tint(color.unwrap_or(ink), 90));
                 at = w.end;
             }
-            job.append(&s[at..], 0.0, format(Color32::TRANSPARENT));
+            put(&s[at..], Color32::TRANSPARENT);
             let text = Rect::from_min_max(cell.min + vec2(nums.len() as f32 * gutter, 0.0), cell.max);
             // How far the scroll area has moved the rows left.
             let x = ui.clip_rect().left() - ui.max_rect().left();
@@ -365,6 +366,26 @@ pub fn layout_buttons(ui: &mut egui::Ui, layout: &mut Layout) {
         };
         if icon_button(ui, *layout == l, name, tip, draw) {
             *layout = l;
+        }
+    }
+}
+
+/// The toolbar's switch between tab widths.
+pub fn tab_buttons(ui: &mut egui::Ui, tabs: &mut Tabs) {
+    for t in Tabs::ALL {
+        let n = t.stop();
+        // A tab key's arrow, then the width.
+        let draw = |p: &Painter, icon: Rect, fg: Color32| {
+            let (y, end, s) = (icon.center().y, icon.left() + 9.0, Stroke::new(1.0, fg));
+            p.line_segment([pos2(icon.left() + 1.0, y), pos2(end, y)], s);
+            for dy in [-3.0, 3.0] {
+                p.line_segment([pos2(end - 3.0, y + dy), pos2(end, y)], s);
+            }
+            p.line_segment([pos2(end + 1.5, y - 4.0), pos2(end + 1.5, y + 4.0)], s);
+            p.text(pos2(icon.right(), y), Align2::RIGHT_CENTER, n, egui::FontId::monospace(12.0), fg);
+        };
+        if icon_button(ui, *tabs == t, &format!("Tabs as {n} spaces"), &format!("Show each tab up to the next stop of {n} columns"), draw) {
+            *tabs = t;
         }
     }
 }

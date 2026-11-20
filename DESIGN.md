@@ -24,6 +24,8 @@ A toolbar spans the window above the columns: "Open recent" leftmost, then a pai
 
 The mode holds across files. Switching keeps the reader's place.
 
+Last, a group drawing each tab as spaces up to the next stop of 2, 4 or 8 columns. It changes only the drawing: lines are diffed as they are, so a tab and the spaces it's drawn as still differ.
+
 All files reads and diffs every file that differs; for a diff too large for that, "One file" shows only the file picked in C, and clicking another file replaces it. Switching between the two keeps the reader's place. Each repository opens showing all files, whatever was picked last.
 
 The branch picker is a modal map. The trunk (whatever origin's HEAD names, else main or master) runs along the top; every other branch gets a row below, most recently changed first. Time runs left to right, events spaced evenly rather than by date. A branch's line drops from where it left the trunk and runs to its tip; a merged one, dimmed, curves back up where it was merged, even if it got there inside another branch. A branch that only points at a trunk commit is a dashed drop. No commit dots: only names, and hovering one shows its last commit's date, its commit count, and when it left and rejoined the trunk. Typing filters; Enter picks the top match. Remote branches show unless a local branch has the name; several remotes carrying one branch at one commit show once, origin preferred.
@@ -34,7 +36,7 @@ Switching a column's branch keeps its commit if the new branch contains it, and 
 
 Double-clicking the binary passes no arguments, so gitgoo opens the OS folder picker on a start screen. Any folder inside a repo opens that repo. An argument (`gitgoo path/to/repo`) opens it directly. A folder that isn't a repo leaves the start screen up with git's reason.
 
-gitgoo remembers the last 20 repositories opened, newest first. The start screen lists them, and so does the dialog behind the toolbar's leftmost button, "Open recent", which can also browse for another folder. A repository whose folder has since moved or gone shows as missing, and can only be forgotten; any entry can be. The list lives in eframe's storage (`~/.local/share/gitgoo` on Linux, Application Support on macOS, AppData on Windows), written as soon as it changes. That storage also keeps the diff mode, the window's size and the column widths.
+gitgoo remembers the last 20 repositories opened, newest first. The start screen lists them, and so does the dialog behind the toolbar's leftmost button, "Open recent", which can also browse for another folder. A repository whose folder has since moved or gone shows as missing, and can only be forgotten; any entry can be. The list lives in eframe's storage (`~/.local/share/gitgoo` on Linux, Application Support on macOS, AppData on Windows), written as soon as it changes. That storage also keeps the diff mode, the tab width, the window's size and the column widths.
 
 ## Diff semantics
 

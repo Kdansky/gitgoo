@@ -264,6 +264,7 @@ pub struct App {
     picking: bool,
     /// How the diff view lays out a diff, whichever file it shows.
     mode: diff::Mode,
+    tabs: diff::Tabs,
     /// Where the folder picker reports.
     tx: Sender<Option<PathBuf>>,
     rx: Receiver<Option<PathBuf>>,
@@ -274,8 +275,9 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, dir: Option<PathBuf>) -> Self {
         let (tx, rx) = channel();
         let mode = cc.storage.and_then(|s| eframe::get_value(s, "mode")).unwrap_or(diff::Mode::Full);
+        let tabs = cc.storage.and_then(|s| eframe::get_value(s, "tabs")).unwrap_or(diff::Tabs::Four);
         let recents = Recents::load(cc.storage);
-        let mut app = Self { repo: None, recents, recent_open: false, dirty: false, error: None, picking: false, mode, tx, rx };
+        let mut app = Self { repo: None, recents, recent_open: false, dirty: false, error: None, picking: false, mode, tabs, tx, rx };
         match dir {
             Some(dir) => app.open(dir, &cc.egui_ctx),
             None => app.pick(rfd::AsyncFileDialog::new().set_parent(cc), &cc.egui_ctx),
@@ -319,6 +321,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.recents.save(storage);
         eframe::set_value(storage, "mode", &self.mode);
+        eframe::set_value(storage, "tabs", &self.tabs);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -353,6 +356,8 @@ impl eframe::App for App {
                         diffview::layout_buttons(ui, &mut repo.layout);
                         ui.separator();
                         diffview::mode_buttons(ui, &mut self.mode);
+                        ui.separator();
+                        diffview::tab_buttons(ui, &mut self.tabs);
                     })
                 });
                 let mut branch = None;
@@ -377,7 +382,7 @@ impl eframe::App for App {
                 repo.show_files(ui.ctx());
                 egui::CentralPanel::default().show(ui, |ui| match &mut repo.view {
                     Some(view) => {
-                        view.show(ui, self.mode);
+                        view.show(ui, self.mode, self.tabs);
                         // C marks the file being read.
                         if repo.file.as_deref() != view.file() {
                             repo.file = view.file().map(str::to_owned);
@@ -651,6 +656,12 @@ mod tests {
             shot(&mut h, name);
             assert_eq!(h.state().mode, mode);
         }
+        // Changes only, where the tab-indented line shows.
+        h.get_by_label("Changes only").click();
+        h.get_by_label("Tabs as 8 spaces").click();
+        h.run_steps(2);
+        shot(&mut h, "tabs-8");
+        assert_eq!(h.state().tabs, diff::Tabs::Eight);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
