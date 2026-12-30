@@ -20,7 +20,7 @@ Start the application and pick a repository folder, or run `gitgoo path/to/repo`
 - **List of files**: the files that differ between the commits picked in A and B, with line counts. Clicking one jumps to it.
 - **Two columns of text**: every file that differs, one after another, old (A) on the left and new (B) on the right, with changed words marked. Lines too long to fit scroll sideways, both sides together: drag the bar along the bottom, or use shift+wheel.
 
-The toolbar switches between all files and one at a time, for very large diffs, the diff between the whole file side by side, only the changes, and inline, and how wide a tab is drawn: 2, 4 or 8 spaces.
+The toolbar switches between all files and one at a time, for very large diffs, the diff between side by side and inline, each either the whole file or only the changes, and how wide a tab is drawn: 2, 4 or 8 spaces.
 
 Shows UTF-8 files, no binaries or other formats.
 

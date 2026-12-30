@@ -16,11 +16,12 @@ Five columns:
 - **C**: files that differ between the commits picked in A and B, with status and +/− line counts. Clicking one brings it to the top of D and E. The file at the top is the one marked, so the mark follows the reader.
 - **D, E**: every file that differs, one after another, as in GitLab's compare view: side by side, aligned, scrolling together. Each file starts with a header row naming it, with its line counts. The old file is always A's commit, on the left; the new one B's. Above the columns, each side names the file at the top and its commit.
 
-A toolbar spans the window above the columns: "Open recent" leftmost, then a pair switching between all files and one, then a group switching the diff view between three modes:
+A toolbar spans the window above the columns: "Open recent" leftmost, then a pair switching between all files and one, then a group switching the diff view between four modes:
 
 1. Side by side, the whole file.
 2. Side by side, only the changes and 4 lines around each; the stretches left out show as one "n unchanged lines" row.
 3. Inline: D and E become one column with both line numbers, each run of changes showing everything it removed, then everything it added.
+4. Inline, only the changes and 4 lines around each, the stretches left out as in 2.
 
 The mode holds across files. Switching keeps the reader's place.
 

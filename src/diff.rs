@@ -60,9 +60,17 @@ pub enum Mode {
     Chunks,
     /// One column, removed lines above the added lines that replace them.
     Inline,
+    /// One column, only changes and the lines around them.
+    InlineChunks,
 }
 
-/// Unchanged lines kept around each change in `Mode::Chunks`.
+impl Mode {
+    pub fn inline(self) -> bool {
+        matches!(self, Mode::Inline | Mode::InlineChunks)
+    }
+}
+
+/// Unchanged lines kept around each change in `Mode::Chunks` and `Mode::InlineChunks`.
 pub const CONTEXT: usize = 4;
 
 /// One drawn row of the diff view.
@@ -89,49 +97,33 @@ impl Item {
 pub fn items(d: &Diff, mode: Mode) -> Vec<Item> {
     let rows = &d.rows;
     let n = rows.len();
-    match mode {
-        Mode::Full => (0..n).map(Item::Pair).collect(),
-        Mode::Chunks => {
-            let mut near = vec![false; n];
-            for i in (0..n).filter(|&i| rows[i].kind != Kind::Same) {
-                near[i.saturating_sub(CONTEXT)..(i + CONTEXT + 1).min(n)].fill(true);
+    // Every row shows, or only those near a change.
+    let mut near = vec![!matches!(mode, Mode::Chunks | Mode::InlineChunks); n];
+    for i in (0..n).filter(|&i| rows[i].kind != Kind::Same) {
+        near[i.saturating_sub(CONTEXT)..(i + CONTEXT + 1).min(n)].fill(true);
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let from = i;
+        if !near[i] {
+            while i < n && !near[i] {
+                i += 1;
             }
-            let mut out = Vec::new();
-            let mut i = 0;
-            while i < n {
-                let from = i;
-                while i < n && !near[i] {
-                    i += 1;
-                }
-                if i > from {
-                    out.push(Item::Gap { from, n: i - from });
-                } else {
-                    out.push(Item::Pair(i));
-                    i += 1;
-                }
+            out.push(Item::Gap { from, n: i - from });
+        } else if rows[i].kind == Kind::Same || !mode.inline() {
+            out.push(Item::Pair(i));
+            i += 1;
+        } else {
+            // A run of changes reads as a unit: all it removed, then all it added.
+            while i < n && rows[i].kind != Kind::Same {
+                i += 1;
             }
-            out
-        }
-        Mode::Inline => {
-            let mut out = Vec::new();
-            let mut i = 0;
-            while i < n {
-                if rows[i].kind == Kind::Same {
-                    out.push(Item::Pair(i));
-                    i += 1;
-                    continue;
-                }
-                // A run of changes reads as a unit: all it removed, then all it added.
-                let from = i;
-                while i < n && rows[i].kind != Kind::Same {
-                    i += 1;
-                }
-                out.extend((from..i).filter(|&j| rows[j].old.is_some()).map(|j| Item::Half(j, 0)));
-                out.extend((from..i).filter(|&j| rows[j].new.is_some()).map(|j| Item::Half(j, 1)));
-            }
-            out
+            out.extend((from..i).filter(|&j| rows[j].old.is_some()).map(|j| Item::Half(j, 0)));
+            out.extend((from..i).filter(|&j| rows[j].new.is_some()).map(|j| Item::Half(j, 1)));
         }
     }
+    out
 }
 
 /// The file as text, or None if it's binary or not UTF-8. Binary is git's test: a NUL in the first 8000 bytes.
@@ -285,8 +277,13 @@ mod tests {
         let inline = items(&d, Mode::Inline);
         assert_eq!(&inline[1..4], [Item::Pair(1), Item::Half(2, 0), Item::Half(2, 1)]);
         assert!(inline.contains(&Item::Half(15, 0)) && !inline.contains(&Item::Half(15, 1)));
+        let pairs = |r: std::ops::RangeInclusive<usize>| r.map(Item::Pair).collect::<Vec<_>>();
+        let want = [pairs(0..=1), vec![Item::Half(2, 0), Item::Half(2, 1)], pairs(3..=6), vec![Item::Gap { from: 7, n: 4 }]].concat();
+        let want = [want, pairs(11..=14), vec![Item::Half(15, 0)], pairs(16..=19)].concat();
+        assert_eq!(items(&d, Mode::InlineChunks), want);
         let same = diff("a\nb\n", "a\nb\n");
         assert_eq!(items(&same, Mode::Chunks), [Item::Gap { from: 0, n: 2 }]);
+        assert_eq!(items(&same, Mode::InlineChunks), [Item::Gap { from: 0, n: 2 }]);
     }
 
     #[test]

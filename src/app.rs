@@ -650,7 +650,12 @@ mod tests {
         wait(&mut h, |h| loaded(h, 1));
         h.step();
         shot(&mut h, "diff");
-        for (button, name, mode) in [("Changes only", "chunks", diff::Mode::Chunks), ("Inline", "inline", diff::Mode::Inline)] {
+        let modes = [
+            ("Changes only", "chunks", diff::Mode::Chunks),
+            ("Inline", "inline", diff::Mode::Inline),
+            ("Inline, changes only", "inline-chunks", diff::Mode::InlineChunks),
+        ];
+        for (button, name, mode) in modes {
             h.get_by_label(button).click();
             h.run_steps(2);
             shot(&mut h, name);

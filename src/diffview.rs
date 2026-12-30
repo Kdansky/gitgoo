@@ -168,7 +168,7 @@ impl View {
         let tint = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
         let ink = if v.dark_mode { Color32::from_gray(215) } else { Color32::from_gray(25) };
         let filler = Color32::from_black_alpha(if v.dark_mode { 60 } else { 14 });
-        let inline = mode == Mode::Inline;
+        let inline = mode.inline();
         let text_w = if inline { ui.available_width() - 2.0 * gutter } else { ui.available_width() / 2.0 - gutter };
         let width = loaded().map(|d| d.width[tabs as usize]).max().unwrap_or(0);
         let max_x = (width as f32 * char_w - text_w + 2.0 * char_w).max(0.0);
@@ -396,12 +396,23 @@ pub fn mode_buttons(ui: &mut egui::Ui, mode: &mut Mode) {
         (Mode::Full, "Side by side", "Side by side, the whole file"),
         (Mode::Chunks, "Changes only", "Side by side, only the changes and 4 lines around each"),
         (Mode::Inline, "Inline", "One column: removed lines above the lines that replace them"),
+        (Mode::InlineChunks, "Inline, changes only", "One column, only the changes and 4 lines around each"),
     ] {
         let draw = |p: &Painter, icon: Rect, fg: Color32| match m {
             Mode::Inline => {
                 p.rect_stroke(icon, 1.0, Stroke::new(1.0, fg), StrokeKind::Inside);
                 for (y, color) in [(4.0, fg), (7.0, RED), (10.0, GREEN)] {
                     text_line(p, icon, y, color);
+                }
+            }
+            Mode::InlineChunks => {
+                p.rect_stroke(icon, 1.0, Stroke::new(1.0, fg), StrokeKind::Inside);
+                for (y, color) in [(3.5, RED), (6.5, GREEN)] {
+                    text_line(p, icon, y, color);
+                }
+                // Then a skipped stretch.
+                for dx in [-1.5, 1.5] {
+                    p.circle_filled(pos2(icon.center().x + dx, icon.top() + 10.0), 0.7, fg);
                 }
             }
             _ => {
